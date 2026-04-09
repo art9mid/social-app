@@ -53,7 +53,7 @@ const [, cacheHydrationPromise] = persistQueryClient({
   persister,
 })
 
-function getDidFromAgentSession(agent: AtpAgent) {
+export function getDidFromAgentSession(agent: AtpAgent) {
   const sessionManager = agent.sessionManager
   if (!sessionManager || !sessionManager.did) return
   return sessionManager.did
@@ -323,21 +323,37 @@ export function useServerStateQuery() {
  * Other required data
  */
 
+type AllowIncoming = 'all' | 'none' | 'following'
 export type OtherRequiredData = {
   birthdate: string | undefined
+  allowIncoming?: AllowIncoming | undefined
 }
 export function createOtherRequiredDataQueryKey({did}: {did: string}) {
   return ['otherRequiredData', did]
 }
-export async function getOtherRequiredData({
+async function getOtherRequiredData({
   agent,
 }: {
   agent: AtpAgent
 }): Promise<OtherRequiredData> {
   if (debug.enabled) return debug.resolve(debug.otherRequiredData)
+  const did = getDidFromAgentSession(agent)
   const [prefs] = await Promise.all([agent.getPreferences()])
+  const result = did
+    ? await agent.com.atproto.repo
+        .getRecord({
+          repo: did ?? '',
+          collection: 'chat.bsky.actor.declaration',
+          rkey: 'self',
+        })
+        .catch(_e => undefined)
+    : undefined
+  const allowIncoming = result?.data.value.allowIncoming as
+    | AllowIncoming
+    | undefined
   const data: OtherRequiredData = {
     birthdate: prefs.birthDate ? prefs.birthDate.toISOString() : undefined,
+    allowIncoming,
   }
 
   /**
@@ -355,7 +371,6 @@ export async function getOtherRequiredData({
     }
   }
 
-  const did = getDidFromAgentSession(agent)
   if (data && did && birthdateCache.has(did)) {
     /*
      * If birthdate was just set, use the local cache value. On subsequent
@@ -451,6 +466,31 @@ export function useOtherRequiredDataQuery() {
     },
     qc,
   )
+}
+
+/**
+ * Helper to update the chat settings record.
+ */
+export async function updateChatSettingRecord({
+  agent,
+  did,
+}: {
+  agent: AtpAgent
+  did: string
+}): Promise<void> {
+  try {
+    await agent.com.atproto.repo.putRecord({
+      repo: did,
+      collection: 'chat.bsky.actor.declaration',
+      rkey: 'self',
+      record: {
+        $type: 'chat.bsky.actor.declaration',
+        allowIncoming: 'none',
+      },
+    })
+  } catch {
+    logger.info(`createAgentAndCreateAccount: failed to set chat declaration`)
+  }
 }
 
 /**
